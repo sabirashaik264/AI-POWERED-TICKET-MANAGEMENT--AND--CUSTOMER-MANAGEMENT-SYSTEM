@@ -1,10 +1,17 @@
 $kind: http-request
 name: http://127.0.0.1:8000/api/agents/1/
 description: ""
-url: http://127.0.0.1:8000/api/agents/1/
-method: GET
+url: http://127.0.0.1:8000/api/auth/login
+method: POST
+body:
+  type: json
+  content: "{\r
+
+    \    \"email\": \"sabirashaik7860@gmail.com\",\r
+
+    \    \"password\": \"Sabira@1999\"\r
+
+    }"
 auth:
-  type: bearer
-  credentials:
-    token: "{{agent_access}}"
+  type: noauth
 order: 12000

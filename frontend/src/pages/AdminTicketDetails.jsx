@@ -1,210 +1,202 @@
 
-import { useEffect, useState } from "react";
-import { useNavigate, useParams } from "react-router-dom";
+import { useCallback, useEffect, useState } from "react";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import api from "../services/api";
-import "./AdminTicketDetails.css";
+import "./AgentTicketDetails.css";
 
-const PRIORITIES = ["LOW", "MEDIUM", "HIGH", "URGENT"];
-
-const getList = (data) => {
+function getList(data) {
   if (Array.isArray(data)) return data;
   if (Array.isArray(data?.results)) return data.results;
   if (Array.isArray(data?.messages)) return data.messages;
   if (Array.isArray(data?.history)) return data.history;
+  if (Array.isArray(data?.data)) return data.data;
   return [];
-};
+}
 
-const getAdminStatusOptions = (status) => {
-  const transitions = {
-    OPEN: ["OPEN", "ASSIGNED"],
-    ASSIGNED: ["ASSIGNED"],
-    IN_PROGRESS: ["IN_PROGRESS"],
-    RESOLVED: ["RESOLVED", "CLOSED", "IN_PROGRESS"],
-    CLOSED: ["CLOSED", "OPEN"],
-  };
+function getErrorMessage(err, fallback) {
+  const data = err?.response?.data;
 
-  return transitions[status] || [status];
-};
+  if (typeof data?.detail === "string") return data.detail;
+  if (typeof data?.error === "string") return data.error;
 
-function AdminTicketDetails() {
+  if (data && typeof data === "object") {
+    const firstError = Object.values(data).flat()[0];
+    if (typeof firstError === "string") return firstError;
+  }
+
+  return fallback;
+}
+
+function AgentTicketDetails() {
   const { ticketNumber } = useParams();
   const navigate = useNavigate();
 
   const [ticket, setTicket] = useState(null);
-  const [agents, setAgents] = useState([]);
   const [messages, setMessages] = useState([]);
   const [history, setHistory] = useState([]);
 
-  const [newMessage, setNewMessage] = useState("");
+  const [message, setMessage] = useState("");
   const [isInternal, setIsInternal] = useState(false);
+  const [newStatus, setNewStatus] = useState("");
 
   const [loading, setLoading] = useState(true);
   const [sending, setSending] = useState(false);
   const [updating, setUpdating] = useState(false);
 
   const [error, setError] = useState("");
-  const [messageError, setMessageError] = useState("");
   const [success, setSuccess] = useState("");
 
-  const getErrorMessage = (err) => {
-    const data = err.response?.data;
-
-    if (!data) return "Something went wrong. Please try again.";
-    if (typeof data.detail === "string") return data.detail;
-
-    return Object.entries(data)
-      .map(([key, value]) => {
-        const message = Array.isArray(value)
-          ? value.join(", ")
-          : typeof value === "string"
-            ? value
-            : JSON.stringify(value);
-
-        return `${key}: ${message}`;
-      })
-      .join(" | ");
-  };
-
-  const fetchTicketData = async () => {
+  const fetchTicketData = useCallback(async (showLoader = false) => {
     try {
+      if (showLoader) setLoading(true);
+
       setError("");
 
-      const [
-        ticketResponse,
-        messageResponse,
-        historyResponse,
-        agentResponse,
-      ] = await Promise.all([
-        api.get(`/tickets/detail/${ticketNumber}/`),
-        api.get(`/tickets/${ticketNumber}/messages/`),
-        api.get(`/tickets/${ticketNumber}/status-history/`),
-        api.get("/agents/list/"),
-      ]);
+      const ticketResponse = await api.get(
+        `/tickets/detail/${ticketNumber}/`
+      );
 
       const ticketData =
-        ticketResponse.data.ticket || ticketResponse.data;
-
-      const agentData = Array.isArray(agentResponse.data)
-        ? agentResponse.data
-        : agentResponse.data.results || [];
+        ticketResponse.data?.ticket || ticketResponse.data;
 
       setTicket(ticketData);
-      setMessages(getList(messageResponse.data));
-      setHistory(getList(historyResponse.data));
-      setAgents(agentData);
+      setNewStatus(ticketData.status || "");
+
+      const [messagesResult, historyResult] =
+        await Promise.allSettled([
+          api.get(`/tickets/${ticketNumber}/messages/`),
+          api.get(`/tickets/${ticketNumber}/status-history/`),
+        ]);
+
+      if (messagesResult.status === "fulfilled") {
+        setMessages(getList(messagesResult.value.data));
+      } else {
+        setMessages([]);
+        setError(
+          getErrorMessage(
+            messagesResult.reason,
+            "Unable to load ticket messages."
+          )
+        );
+      }
+
+      if (historyResult.status === "fulfilled") {
+        setHistory(getList(historyResult.value.data));
+      } else {
+        setHistory([]);
+        setError((previous) =>
+          previous
+            ? `${previous} Status history could not be loaded.`
+            : "Unable to load ticket status history."
+        );
+      }
     } catch (err) {
-      setError(getErrorMessage(err));
+      setError(
+        getErrorMessage(err, "Unable to load ticket details.")
+      );
     } finally {
       setLoading(false);
     }
-  };
-
-  useEffect(() => {
-    fetchTicketData();
   }, [ticketNumber]);
 
-  const updateTicket = async (payload) => {
+  useEffect(() => {
+    fetchTicketData(true);
+  }, [fetchTicketData]);
+
+  const getAvailableStatuses = () => {
+    if (ticket?.status === "OPEN") {
+      return ["OPEN", "IN_PROGRESS"];
+    }
+
+    if (ticket?.status === "ASSIGNED") {
+      return ["ASSIGNED", "IN_PROGRESS"];
+    }
+
+    if (ticket?.status === "IN_PROGRESS") {
+      return ["IN_PROGRESS", "RESOLVED"];
+    }
+
+    return [ticket?.status].filter(Boolean);
+  };
+
+  const handleStatusUpdate = async (e) => {
+    e.preventDefault();
+
+    if (!newStatus || newStatus === ticket?.status) return;
+
     try {
       setUpdating(true);
       setError("");
       setSuccess("");
 
-      const response = await api.patch(
-        `/tickets/admin/${ticketNumber}/update/`,
-        payload
+      await api.patch(
+        `/tickets/agent/${ticketNumber}/update/`,
+        { status: newStatus }
       );
 
-      setSuccess(
-        response.data.message || "Ticket updated successfully."
-      );
-
-      await fetchTicketData();
+      setSuccess("Ticket status updated successfully.");
+      await fetchTicketData(false);
     } catch (err) {
-      setError(getErrorMessage(err));
+      setError(
+        getErrorMessage(err, "Unable to update ticket status.")
+      );
     } finally {
       setUpdating(false);
     }
   };
 
-  const handleAgentChange = async (event) => {
-    const value = event.target.value;
-    const agentUserId = value === "" ? null : Number(value);
+  const handleSendMessage = async (e) => {
+    e.preventDefault();
 
-    if (agentUserId === (ticket.assigned_agent ?? null)) return;
-
-    await updateTicket({
-      assigned_agent: agentUserId,
-    });
-  };
-
-  const handlePriorityChange = async (event) => {
-    const priority = event.target.value;
-
-    if (priority === ticket.priority) return;
-
-    await updateTicket({ priority });
-  };
-
-  const handleStatusChange = async (event) => {
-    const status = event.target.value;
-
-    if (status === ticket.status) return;
-
-    await updateTicket({ status });
-  };
-
-  const handleSendMessage = async (event) => {
-    event.preventDefault();
-
-    if (!newMessage.trim()) {
-      setMessageError("Please enter a message.");
+    if (!message.trim()) {
+      setError("Please enter a message.");
       return;
     }
 
     try {
       setSending(true);
-      setMessageError("");
       setError("");
       setSuccess("");
 
-      await api.post(
-        `/tickets/${ticketNumber}/messages/`,
-        {
-          message: newMessage.trim(),
-          is_internal: isInternal,
-        }
-      );
+      const wasInternal = isInternal;
 
-      setNewMessage("");
+      await api.post(`/tickets/${ticketNumber}/messages/`, {
+        message: message.trim(),
+        is_internal: wasInternal,
+      });
+
+      setMessage("");
       setIsInternal(false);
 
       setSuccess(
-        isInternal
+        wasInternal
           ? "Internal note added successfully."
           : "Reply sent successfully."
       );
 
-      const response = await api.get(
-        `/tickets/${ticketNumber}/messages/`
-      );
-
-      setMessages(getList(response.data));
+      await fetchTicketData(false);
     } catch (err) {
-      setMessageError(getErrorMessage(err));
+      setError(
+        getErrorMessage(err, "Unable to send message.")
+      );
     } finally {
       setSending(false);
     }
   };
 
-  const formatDate = (value) => {
-    if (!value) return "Not available";
+  const formatDate = (date) => {
+    if (!date) return "—";
 
-    return new Date(value).toLocaleString();
+    const parsedDate = new Date(date);
+
+    if (Number.isNaN(parsedDate.getTime())) return "—";
+
+    return parsedDate.toLocaleString();
   };
 
   if (loading) {
     return (
-      <div className="admin-ticket-details-loading">
+      <div className="agent-detail-loading">
         Loading ticket details...
       </div>
     );
@@ -212,72 +204,90 @@ function AdminTicketDetails() {
 
   if (error && !ticket) {
     return (
-      <div className="admin-ticket-details-page">
-        <p className="admin-detail-error">{error}</p>
-
-        <button onClick={() => navigate("/admin/tickets")}>
-          Back to Tickets
+      <div className="agent-detail-error">
+        <p>{error}</p>
+        <button onClick={() => fetchTicketData(true)}>
+          Retry
+        </button>
+        <button onClick={() => navigate("/agent")}>
+          Back to Dashboard
         </button>
       </div>
     );
   }
 
-  if (!ticket) return null;
+  if (!ticket) {
+    return <p>Ticket not found.</p>;
+  }
 
-  const statusOptions = getAdminStatusOptions(ticket.status);
+  const availableStatuses = getAvailableStatuses();
 
   return (
-    <div className="admin-ticket-details-page">
-      <header className="admin-detail-header">
+    <div className="agent-detail-page">
+      <header className="agent-detail-header">
         <div>
           <h1>SmartDesk AI</h1>
-          <p>Administration Portal</p>
+          <p>Agent Workspace</p>
         </div>
 
-        <button
-          onClick={() => navigate("/admin/tickets")}
-          className="admin-detail-back-button"
-        >
-          Back to Tickets
-        </button>
+        <Link to="/agent" className="agent-back-link">
+          Back to Dashboard
+        </Link>
       </header>
 
-      <main className="admin-detail-container">
-        <button
-          className="admin-detail-back-link"
-          onClick={() => navigate("/admin/tickets")}
-        >
-          ← Ticket Management
-        </button>
+      <main className="agent-detail-container">
+        <div className="agent-detail-top">
+          <div>
+            <p className="agent-breadcrumb">
+              <Link to="/agent">Agent Dashboard</Link>
+              {" / "}Ticket Details
+            </p>
 
-        <section className="admin-detail-card">
-          <div className="admin-detail-title-row">
-            <div>
-              <h2>{ticket.ticket_number}</h2>
-              <h3>{ticket.subject}</h3>
-            </div>
-
-            <span
-              className={`admin-detail-status ${ticket.status?.toLowerCase()}`}
-            >
-              {ticket.status?.replace("_", " ")}
-            </span>
+            <h2>{ticket.ticket_number}</h2>
+            <h3>{ticket.subject}</h3>
           </div>
 
-          <div className="admin-detail-grid">
+          <span
+            className={`agent-detail-status ${ticket.status?.toLowerCase()}`}
+          >
+            {ticket.status?.replaceAll("_", " ")}
+          </span>
+        </div>
+
+        {error && (
+          <div className="agent-alert error" role="alert">
+            {error}
+          </div>
+        )}
+
+        {success && (
+          <div className="agent-alert success" role="status">
+            {success}
+          </div>
+        )}
+
+        <section className="agent-detail-card">
+          <h3>Ticket Information</h3>
+
+          <div className="agent-info-grid">
             <div>
               <span>Customer</span>
-              <strong>{ticket.customer_username || "-"}</strong>
+              <strong>{ticket.customer_username || "—"}</strong>
             </div>
 
             <div>
               <span>Customer Email</span>
-              <strong>{ticket.customer_email || "-"}</strong>
+              <strong>{ticket.customer_email || "—"}</strong>
             </div>
 
             <div>
               <span>Category</span>
-              <strong>{ticket.category}</strong>
+              <strong>{ticket.category || "—"}</strong>
+            </div>
+
+            <div>
+              <span>Priority</span>
+              <strong>{ticket.priority || "—"}</strong>
             </div>
 
             <div>
@@ -289,168 +299,134 @@ function AdminTicketDetails() {
               <span>Last Updated</span>
               <strong>{formatDate(ticket.updated_at)}</strong>
             </div>
-
-            <div>
-              <span>Ticket ID</span>
-              <strong>{ticket.id}</strong>
-            </div>
           </div>
 
-          <div className="admin-detail-description">
-            <h3>Description</h3>
-            <p>{ticket.description}</p>
+          <div className="agent-description">
+            <h4>Description</h4>
+            <p>{ticket.description || "No description available."}</p>
           </div>
         </section>
 
-        {error && (
-          <div className="admin-detail-error">{error}</div>
-        )}
+        <section className="agent-detail-card">
+          <h3>Update Ticket Status</h3>
 
-        {success && (
-          <div className="admin-detail-success">{success}</div>
-        )}
+          <form
+            className="agent-status-form"
+            onSubmit={handleStatusUpdate}
+          >
+            <select
+              value={newStatus}
+              onChange={(e) => setNewStatus(e.target.value)}
+              disabled={updating || availableStatuses.length <= 1}
+            >
+              {availableStatuses.map((status) => (
+                <option key={status} value={status}>
+                  {status.replaceAll("_", " ")}
+                </option>
+              ))}
+            </select>
 
-        <section className="admin-detail-card">
-          <h2>Manage Ticket</h2>
+            <button
+              type="submit"
+              disabled={
+                updating ||
+                newStatus === ticket.status ||
+                availableStatuses.length <= 1
+              }
+            >
+              {updating ? "Updating..." : "Update Status"}
+            </button>
+          </form>
 
-          <div className="admin-manage-grid">
-            <div className="admin-manage-field">
-              <label htmlFor="assignedAgent">Assigned Agent</label>
+          {ticket.status === "OPEN" && (
+            <p className="agent-help-text">
+              This ticket is open. Change its status to In Progress
+              when you start investigating the issue.
+            </p>
+          )}
 
-              <select
-                id="assignedAgent"
-                value={ticket.assigned_agent ?? ""}
-                onChange={handleAgentChange}
-                disabled={updating}
-              >
-                <option value="">Unassigned</option>
+          {ticket.status === "ASSIGNED" && (
+            <p className="agent-help-text">
+              Start working on this ticket by changing its status
+              to In Progress.
+            </p>
+          )}
 
-                {agents.map((agent) => (
-                  <option
-                    key={agent.id}
-                    value={agent.user_id}
-                  >
-                    {agent.username} - {agent.department}
-                  </option>
-                ))}
-              </select>
-            </div>
+          {ticket.status === "IN_PROGRESS" && (
+            <p className="agent-help-text">
+              When the issue is resolved, change its status to Resolved.
+            </p>
+          )}
 
-            <div className="admin-manage-field">
-              <label htmlFor="ticketPriority">Priority</label>
+          {ticket.status === "RESOLVED" && (
+            <p className="agent-help-text">
+              This ticket has been resolved.
+            </p>
+          )}
 
-              <select
-                id="ticketPriority"
-                value={ticket.priority}
-                onChange={handlePriorityChange}
-                disabled={updating}
-              >
-                {PRIORITIES.map((priority) => (
-                  <option key={priority} value={priority}>
-                    {priority}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="admin-manage-field">
-              <label htmlFor="ticketStatus">Status</label>
-
-              <select
-                id="ticketStatus"
-                value={ticket.status}
-                onChange={handleStatusChange}
-                disabled={updating || statusOptions.length === 1}
-              >
-                {statusOptions.map((status) => (
-                  <option key={status} value={status}>
-                    {status.replace("_", " ")}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          {updating && (
-            <p className="admin-detail-muted">
-              Updating ticket...
+          {ticket.status === "CLOSED" && (
+            <p className="agent-help-text">
+              This ticket is closed. No further status updates are available.
             </p>
           )}
         </section>
 
-        <section className="admin-detail-card">
-          <h2>Conversation and Internal Notes</h2>
+        <section className="agent-detail-card">
+          <h3>Conversation</h3>
 
-          {messages.length === 0 ? (
-            <p className="admin-detail-muted">
-              No messages yet.
-            </p>
-          ) : (
-            <div className="admin-message-list">
-              {messages.map((item) => (
+          <div className="agent-message-list">
+            {messages.length === 0 ? (
+              <p className="agent-empty">No messages yet.</p>
+            ) : (
+              messages.map((item) => (
                 <div
-                  className={`admin-message-item ${
-                    item.is_internal ? "internal-note" : ""
-                  }`}
                   key={item.id}
+                  className={`agent-message-item ${
+                    item.is_internal ? "internal" : ""
+                  }`}
                 >
-                  <div className="admin-message-heading">
+                  <div className="agent-message-heading">
                     <strong>
                       {item.sender_username || "User"}
                     </strong>
-
-                    <span>
-                      {formatDate(item.created_at)}
-                    </span>
+                    <span>{formatDate(item.created_at)}</span>
                   </div>
 
                   {item.is_internal && (
-                    <span className="admin-internal-label">
+                    <span className="agent-internal-label">
                       INTERNAL NOTE
                     </span>
                   )}
 
                   <p>{item.message}</p>
                 </div>
-              ))}
-            </div>
-          )}
+              ))
+            )}
+          </div>
 
           {ticket.status !== "CLOSED" && (
             <form
-              className="admin-message-form"
+              className="agent-reply-form"
               onSubmit={handleSendMessage}
             >
-              <label htmlFor="adminNewMessage">
-                Write a reply or internal note
-              </label>
+              <h4>Send Reply or Internal Note</h4>
 
               <textarea
-                id="adminNewMessage"
+                value={message}
+                onChange={(e) => setMessage(e.target.value)}
+                placeholder="Write your reply or internal note..."
                 rows="4"
-                value={newMessage}
-                onChange={(event) =>
-                  setNewMessage(event.target.value)
-                }
-                placeholder="Type your message..."
+                required
               />
 
-              <label className="admin-internal-checkbox">
+              <label className="agent-internal-checkbox">
                 <input
                   type="checkbox"
                   checked={isInternal}
-                  onChange={(event) =>
-                    setIsInternal(event.target.checked)
-                  }
+                  onChange={(e) => setIsInternal(e.target.checked)}
                 />
                 Add as internal note (not visible to customer)
               </label>
-
-              {messageError && (
-                <p className="admin-detail-error">
-                  {messageError}
-                </p>
-              )}
 
               <button type="submit" disabled={sending}>
                 {sending
@@ -461,47 +437,41 @@ function AdminTicketDetails() {
               </button>
             </form>
           )}
-
-          {ticket.status === "CLOSED" && (
-            <p className="admin-detail-muted">
-              This ticket is closed. Reopen it before sending a message.
-            </p>
-          )}
         </section>
 
-        <section className="admin-detail-card">
-          <h2>Status History</h2>
+        <section className="agent-detail-card">
+          <h3>Status History</h3>
 
           {history.length === 0 ? (
-            <p className="admin-detail-muted">
+            <p className="agent-empty">
               No status history available.
             </p>
           ) : (
-            <div className="admin-history-list">
-              {history.map((item, index) => (
+            <div className="agent-history-list">
+              {history.map((item) => (
                 <div
-                  className="admin-history-item"
-                  key={item.id || index}
+                  className="agent-history-item"
+                  key={item.id}
                 >
-                  <strong>
-                    {item.previous_status || "Created"} →{" "}
-                    {item.new_status}
-                  </strong>
+                  <div>
+                    <strong>
+                      {item.previous_status || "CREATED"}
+                      {" → "}
+                      {item.new_status}
+                    </strong>
 
-                  <span>
-                    Changed by: {item.changed_by_username || "System"}
-                  </span>
+                    <p>{item.changed_by_username || "System"}</p>
+                  </div>
 
-                  <small>{formatDate(item.changed_at)}</small>
+                  <span>{formatDate(item.changed_at)}</span>
                 </div>
               ))}
             </div>
           )}
         </section>
-
       </main>
     </div>
   );
 }
 
-export default AdminTicketDetails;
+export default AgentTicketDetails;

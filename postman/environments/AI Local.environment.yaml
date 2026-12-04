@@ -11,7 +11,7 @@ values:
   - key: agent_id
     value: ''
   - key: faq_id
-    value: ''
+    secret: true
   - key: article_id
     value: ''
   - key: notification_id
@@ -27,14 +27,14 @@ values:
   - key: agent2_refresh
     secret: true
   - key: admin_access
-    value: ''
+    secret: true
   - key: admin_refresh
-    value: ''
+    secret: true
   - key: customer_access
-    value: ''
+    secret: true
   - key: customer_refresh
-    value: ''
+    secret: true
   - key: customer2_access
-    value: ''
+    secret: true
   - key: customer2_refresh
-    value: ''
+    secret: true
